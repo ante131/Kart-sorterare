@@ -51,9 +51,10 @@
 <main>
   <div class="panel">
     <div id="dropzone">
-      <p><b>Släpp ritningsfiler här</b> (bilder: PNG, JPG, BMP, GIF, WEBP, TIFF*) eller klicka för att välja</p>
-      <p style="font-size:.8rem">*TIFF visas inte som miniatyr men analyseras via filnamn. Alla filer stannar i din webbläsare – ingen data skickas någonstans.</p>
-      <input type="file" id="fileinput" multiple accept="image/*,.tif,.tiff" hidden>
+      <p><b>Släpp ritningsfiler eller mappar här</b> – bilder analyseras även visuellt, andra filer (t.ex. PDF, DWG, DXF, TIFF) sorteras via filnamnet. Klicka för att välja filer.</p>
+      <p style="font-size:.8rem">Du kan släppa filerna var som helst på sidan. Alla filer stannar i din webbläsare – ingen data skickas någonstans.</p>
+      <p id="status" style="font-size:.85rem;color:var(--accent);font-weight:600;min-height:1.2em"></p>
+      <input type="file" id="fileinput" multiple hidden>
     </div>
   </div>
 
@@ -300,19 +301,58 @@ function learn(item, newType) {
 const dropzone = document.getElementById("dropzone");
 const fileinput = document.getElementById("fileinput");
 dropzone.addEventListener("click", () => fileinput.click());
+["dragover", "drop"].forEach(ev => document.addEventListener(ev, e => e.preventDefault()));
 dropzone.addEventListener("dragover", e => { e.preventDefault(); dropzone.classList.add("over"); });
 dropzone.addEventListener("dragleave", () => dropzone.classList.remove("over"));
-dropzone.addEventListener("drop", e => { e.preventDefault(); dropzone.classList.remove("over"); addFiles(e.dataTransfer.files); });
-fileinput.addEventListener("change", () => addFiles(fileinput.files));
+dropzone.addEventListener("drop", e => {
+  e.preventDefault();
+  dropzone.classList.remove("over");
+  handleDrop(e.dataTransfer);
+});
+fileinput.addEventListener("change", () => { addFiles(fileinput.files); fileinput.value = ""; });
 
+function setStatus(msg) { const el = document.getElementById("status"); if (el) el.textContent = msg; }
+
+function handleDrop(dt) {
+  const its = dt.items;
+  if (its && its.length && its[0].webkitGetAsEntry) {
+    Promise.all(Array.from(its).map(it => {
+      const en = it.webkitGetAsEntry();
+      if (en) return entryToFiles(en);
+      if (it.kind === "file") { const f = it.getAsFile(); return Promise.resolve(f ? [f] : []); }
+      return Promise.resolve([]);
+    })).then(groups => addFiles(groups.flat()));
+  } else {
+    addFiles(dt.files);
+  }
+}
+
+function entryToFiles(en) {
+  return new Promise(resolve => {
+    if (en.isFile) { en.file(f => resolve([f]), () => resolve([])); return; }
+    if (!en.isDirectory) { resolve([]); return; }
+    const reader = en.createReader();
+    const all = [];
+    const read = () => reader.readEntries(batch => {
+      if (!batch.length) { resolve(all); return; }
+      Promise.all(batch.map(entryToFiles)).then(g => { g.forEach(x => all.push(...x)); read(); });
+    }, () => resolve(all));
+    read();
+  });
+}
+
+let lastVisual = 0, lastNameOnly = 0;
 function addFiles(fileList) {
-  const files = Array.from(fileList).filter(f => /^image\//.test(f.type) || /\.(tif|tiff)$/i.test(f.name));
-  if (!files.length) return;
+  const files = Array.from(fileList);
+  if (!files.length) { setStatus("Inga filer hittades – prova att släppa bilder eller en hel mapp."); return; }
+  setStatus(`Analyserar ${files.length} fil${files.length > 1 ? "er" : ""} ...`);
   let pending = files.length;
+  lastVisual = 0; lastNameOnly = 0;
   files.forEach(file => {
     const item = { id: "id" + Math.random().toString(36).slice(2), file, name: file.name, size: file.size, thumb: null, features: null, manual: null };
     items.push(item);
     if (/^image\//.test(file.type) && !/tiff/i.test(file.type)) {
+      lastVisual++;
       const url = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
@@ -320,9 +360,10 @@ function addFiles(fileList) {
         try { item.features = analyzeImage(img); } catch (e) { item.features = null; }
         if (--pending === 0) finalize();
       };
-      img.onerror = () => { if (--pending === 0) finalize(); };
+      img.onerror = () => { lastNameOnly++; if (--pending === 0) finalize(); };
       img.src = url;
     } else {
+      lastNameOnly++;
       if (--pending === 0) finalize();
     }
   });
@@ -331,6 +372,7 @@ function addFiles(fileList) {
 function finalize() {
   items.forEach(classify);
   findDuplicates();
+  setStatus(`Klart – ${items.length} ritningar inlästa (${lastVisual} visuellt analyserade, ${lastNameOnly} sorterade via filnamn).`);
   render();
 }
 
@@ -371,7 +413,7 @@ function render() {
       <td><span class="badge">${it.type}</span><br><span class="conf">${confPct} % säkerhet</span></td>
       <td><div class="bar"><div style="width:${confPct}%"></div></div></td>
       <td><select data-id="${it.id}"><option value="">— ändra —</option>${TYPES.map(t => `<option ${t === it.manual ? "selected" : ""}>${t}</option>`).join("")}</select></td>
-      <td class="conf">${(it.signals || []).slice(0, 4).join(", ") || "filnamn saknar signaler"}</td>
+      <td class="conf">${(it.signals || []).slice(0, 4).join(", ") || "filnamn saknar signaler"}${it.features ? "" : " (endast filnamn)"}</td>
       <td>${fmtSize(it.size)}</td>`;
     tbody.appendChild(tr);
   }
