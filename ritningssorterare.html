@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ritningssorterare – offline</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --ink: #1c2733; --muted: #66788a;
+    --accent: #2563eb; --accent2: #0ea5e9; --border: #dbe2ea; --ok: #16a34a; --warn: #d97706;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+  header { background: linear-gradient(120deg, var(--accent), var(--accent2)); color: #fff; padding: 18px 24px; }
+  header h1 { margin: 0; font-size: 1.35rem; }
+  header p { margin: 4px 0 0; opacity: .9; font-size: .9rem; }
+  main { max-width: 1200px; margin: 0 auto; padding: 20px; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  #dropzone { border: 2px dashed var(--accent); border-radius: 10px; padding: 34px; text-align: center; cursor: pointer; transition: background .15s; }
+  #dropzone.over { background: #e8f0fe; }
+  #dropzone p { margin: 6px 0; color: var(--muted); }
+  button, select { font: inherit; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: #fff; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:hover { filter: brightness(.96); }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .toolbar label { color: var(--muted); font-size: .9rem; }
+  table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+  th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  th { position: sticky; top: 0; background: #eef2f7; cursor: pointer; user-select: none; }
+  tr:hover td { background: #f6f9ff; }
+  .thumb { width: 56px; height: 42px; object-fit: contain; border: 1px solid var(--border); border-radius: 4px; background: #fff; }
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .78rem; font-weight: 600; background: #e0e9ff; color: #1d4ed8; white-space: nowrap; }
+  .conf { font-variant-numeric: tabular-nums; color: var(--muted); font-size: .8rem; }
+  .bar { height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; min-width: 70px; }
+  .bar > div { height: 100%; background: var(--ok); }
+  .dup { color: var(--warn); font-size: .78rem; }
+  #stats { display: flex; flex-wrap: wrap; gap: 10px; }
+  .stat { background: #eef2f7; border-radius: 8px; padding: 8px 14px; font-size: .85rem; }
+  .stat b { display: block; font-size: 1.05rem; }
+  details { font-size: .85rem; color: var(--muted); }
+  details summary { cursor: pointer; font-weight: 600; color: var(--ink); }
+  .algo-list { columns: 2; font-size: .82rem; }
+  @media (max-width: 760px) { .algo-list { columns: 1; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>🗂️ Ritningssorterare</h1>
+  <p>100 % offline – sorterar ritningar efter ritningstyp med flera kompletterande algoritmer (fungerar även för skannade och handritade blad).</p>
+</header>
+<main>
+  <div class="panel">
+    <div id="dropzone">
+      <p><b>Släpp ritningsfiler här</b> (bilder: PNG, JPG, BMP, GIF, WEBP, TIFF*) eller klicka för att välja</p>
+      <p style="font-size:.8rem">*TIFF visas inte som miniatyr men analyseras via filnamn. Alla filer stannar i din webbläsare – ingen data skickas någonstans.</p>
+      <input type="file" id="fileinput" multiple accept="image/*,.tif,.tiff" hidden>
+    </div>
+  </div>
+
+  <div class="panel" id="statsPanel" hidden>
+    <div class="toolbar">
+      <label for="sortby">Sortera efter:</label>
+      <select id="sortby">
+        <option value="type">Ritningstyp</option>
+        <option value="name">Filnamn</option>
+        <option value="conf">Träffsäkerhet</option>
+        <option value="size">Filstorlek</option>
+      </select>
+      <select id="groupby">
+        <option value="none">Ingen gruppering</option>
+        <option value="type" selected>Gruppera efter typ</option>
+      </select>
+      <button class="primary" id="exportCsv">Exportera CSV</button>
+      <button id="exportJson">Exportera JSON</button>
+      <button id="clearAll">Rensa allt</button>
+      <span id="dupInfo" class="dup"></span>
+    </div>
+    <div id="stats"></div>
+  </div>
+
+  <div class="panel" id="tablePanel" hidden>
+    <table id="resultTable">
+      <thead>
+        <tr>
+          <th>Miniatyr</th><th>Filnamn</th><th>Ritningstyp</th><th>Säkerhet</th>
+          <th>Ny typ (korrigera)</th><th>Signaler</th><th>Storlek</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <details>
+      <summary>Använda algoritmer &amp; vikter</summary>
+      <p>Programmet kombinerar flera oberoende algoritmer i en vikad ensemble (varje algoritm "röstar" med en vikt). När du korrigerar en typ i tabellen justeras vikterna automatiskt och sparas lokalt (localStorage) – ju fler blad du rättar, desto bättre blir träffsäkerheten på dina ritningar.</p>
+      <ul class="algo-list">
+        <li><b>Filnamns-regex</b> – mönster som PLAN, SEKTION, FASAD, DETALJ, SCHEMA m.fl.</li>
+        <li><b>Tecken-n-gram</b> – 2–3-teckenssekvenser i filnamnet, tåligt mot stavfel/OCR-brus</li>
+        <li><b>Proportionsanalys</b> – bildens höjd/bredd-kvot (fasad är höga, plan bredare)</li>
+        <li><b>Bläckdensitet</b> – andel mörka pixlar (scheman låg, detaljer hög)</li>
+        <li><b>Kantorienteringshistogram</b> – Sobel-operator ger lutning av linjer (plan har både horisontella/vertikala, perspektiv sneda)</li>
+        <li><b>Ram-/titelblocksdetektion</b> – tät kant uppe/nere/till höger indikerar äldre ritningsblad</li>
+        <li><b>Färg vs. mono</b> – färgade skanningar tyder på moderna/renderade bilder</li>
+        <li><b>aHash + Hamming-avstånd</b> – perceptuell hash hittar dubbletter/skanningar av samma blad</li>
+        <li><b>Vikad ensemble</b> – summa av vikter ger slutlig typ och träffsäkerhet</li>
+        <li><b>Inlärning</b> – vikterna uppdateras från dina korrigeringar (lagrat lokalt)</li>
+      </ul>
+    </details>
+  </div>
+</main>
+
+<script>
+"use strict";
+
+/* ---------- Ritningstyper ---------- */
+const TYPES = ["Plan", "Sektion", "Fasad", "Detalj", "Schema", "Situationsplan", "Förteckning", "Perspektiv/3D", "Legend/Symboler", "Övrigt"];
+
+/* ---------- Vikter per algoritm (lärs lokalt) ---------- */
+const DEFAULT_WEIGHTS = {
+  regex: 3.0, ngram: 1.5, aspect: 2.0, ink: 2.0, edges: 2.0,
+  frame: 1.5, color: 1.0, hash: 1.0
+};
+let weights = loadWeights();
+
+function loadWeights() {
+  try {
+    const w = JSON.parse(localStorage.getItem("rs_weights"));
+    if (w && typeof w === "object") return Object.assign({}, DEFAULT_WEIGHTS, w);
+  } catch (e) {}
+  return Object.assign({}, DEFAULT_WEIGHTS);
+}
+function saveWeights() { try { localStorage.setItem("rs_weights", JSON.stringify(weights)); } catch (e) {} }
+
+/* ---------- Filnamnsmönster ---------- */
+const REGEX_RULES = [
+  [/\b(plan|pl|grundplan|v[aå]ningsplan|bottenplan)\b/i, "Plan"],
+  [/\b(sektion|snitt|sect|cut)\b/i, "Sektion"],
+  [/\b(fasad|elev|fasad mot)\b/i, "Fasad"],
+  [/\b(detalj|detail|dt)\b/i, "Detalj"],
+  [/\b(schem|kretsschema|el-schema|vs-schema|v[aå]rme|vent|styr)\b/i, "Schema"],
+  [/\b(situationsplan|sitplan|tomt|markplan)\b/i, "Situationsplan"],
+  [/\b(f[oö]rteckning|stycklista|tabell|specifikation|m[aä]ngdförteckning)\b/i, "Förteckning"],
+  [/\b(perspektiv|3d|axonometri|render|illustration|foto)\b/i, "Perspektiv/3D"],
+  [/\b(legend|symbol|teckenf[oö]rklaring|beteckningar)\b/i, "Legend/Symboler"],
+];
+
+/* N-gram som tyder på viss typ (små bokstäver) */
+const NGRAM_RULES = [
+  [["pl", "plan"], "Plan"], [["sn", "sekt"], "Sektion"], [["fa", "fas"], "Fasad"],
+  [["de", "det"], "Detalj"], [["sc", "schem"], "Schema"], [["si", "sit"], "Situationsplan"],
+  [["fö", "för", "tab"], "Förteckning"], [["pe", "3d", "ren"], "Perspektiv/3D"],
+  [["le", "sym"], "Legend/Symboler"],
+];
+
+/* ---------- Data ---------- */
+let items = []; // {id, file, name, size, thumb, features, scores, type, conf, dupOf, manual}
+
+/* ---------- Bildanalys ---------- */
+function analyzeImage(img) {
+  const W = 96, H = 96;
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const ctx = c.getContext("2d");
+  ctx.drawImage(img, 0, 0, W, H);
+  const d = ctx.getImageData(0, 0, W, H).data;
+
+  let dark = 0, colored = 0;
+  const gray = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    const r = d[i*4], g = d[i*4+1], b = d[i*4+2];
+    const mx = Math.max(r,g,b), mn = Math.min(r,g,b);
+    if (mx - mn > 40 && mx > 60) colored++;
+    const lum = 0.299*r + 0.587*g + 0.114*b;
+    gray[i] = lum;
+    if (lum < 128) dark++;
+  }
+  const ink = dark / (W*H);
+  const colorRatio = colored / (W*H);
+
+  // Sobel kantorientering
+  const hist = new Array(8).fill(0); // 8 riktningar à 22.5°
+  for (let y = 1; y < H-1; y++) {
+    for (let x = 1; x < W-1; x++) {
+      const i = y*W + x;
+      const gx = -gray[i-W-1] - 2*gray[i-1] - gray[i+W-1] + gray[i-W+1] + 2*gray[i+1] + gray[i+W+1];
+      const gy = -gray[i-W-1] - 2*gray[i-W] - gray[i-W+1] + gray[i+W-1] + 2*gray[i+W] + gray[i+W+1];
+      const mag = Math.sqrt(gx*gx + gy*gy);
+      if (mag > 60) {
+        let ang = Math.atan2(gy, gx); // -pi..pi
+        let bin = Math.round(ang / (Math.PI/8)) + 4; // 0..8
+        if (bin > 7) bin = 0;
+        hist[bin]++;
+      }
+    }
+  }
+  const edgeTotal = hist.reduce((a,b)=>a+b,0) || 1;
+  const normHist = hist.map(h => h/edgeTotal);
+  const horizVert = normHist[0] + normHist[4];      // ~0° och ~90°
+  const diag = normHist[2] + normHist[6];            // ~45° och ~135°
+
+  // Ram/titelblock: mörk andel i kanterna
+  function edgeDark(y0,y1,x0,x1){ let dk=0,n=0; for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){n++; if(gray[y*W+x]<128) dk++;} return dk/n; }
+  const top = edgeDark(0, 6, 0, W), bottom = edgeDark(H-6, H, 0, W);
+  const left = edgeDark(0, H, 0, 5), right = edgeDark(0, H, W-5, W);
+  const frameScore = (top + bottom + left + right) / 4;
+
+  // aHash 8x8
+  const s = document.createElement("canvas"); s.width = 8; s.height = 8;
+  const sctx = s.getContext("2d"); sctx.drawImage(img, 0, 0, 8, 8);
+  const sd = sctx.getImageData(0,0,8,8).data;
+  const vals = []; let mean = 0;
+  for (let i = 0; i < 64; i++) { const lum = 0.299*sd[i*4]+0.587*sd[i*4+1]+0.114*sd[i*4+2]; vals.push(lum); mean += lum; }
+  mean /= 64;
+  const hash = vals.map(v => v >= mean ? "1" : "0").join("");
+
+  return { aspect: img.naturalWidth / Math.max(1, img.naturalHeight),
+           ink, colorRatio, horizVert, diag, frameScore, hash,
+           w: img.naturalWidth, h: img.naturalHeight };
+}
+
+function hamming(a, b) { let n = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++; return n; }
+
+/* ---------- Klassificeringsalgoritmer ---------- */
+function scoreAll(name, f) {
+  const scores = {}; TYPES.forEach(t => scores[t] = 0);
+  const signals = [];
+  const lname = (name || "").toLowerCase();
+
+  // 1. Regex på filnamn
+  for (const [re, type] of REGEX_RULES) {
+    if (re.test(lname)) { scores[type] += weights.regex; signals.push("regex:" + type); }
+  }
+  // 2. Tecken-n-gram
+  for (const [grams, type] of NGRAM_RULES) {
+    if (grams.some(g => lname.includes(g))) { scores[type] += weights.ngram * 0.5; signals.push("ngram:" + type); }
+  }
+  if (f) {
+    // 3. Proportioner
+    const a = f.aspect;
+    if (a > 1.6) { scores["Plan"] += weights.aspect; scores["Situationsplan"] += weights.aspect*0.7; signals.push("aspekt:bred"); }
+    else if (a > 1.15) { scores["Plan"] += weights.aspect*0.6; scores["Fasad"] += weights.aspect*0.5; signals.push("aspekt:liggande"); }
+    else if (a < 0.75) { scores["Fasad"] += weights.aspect; scores["Sektion"] += weights.aspect*0.6; signals.push("aspekt:stående"); }
+    else { scores["Sektion"] += weights.aspect*0.6; scores["Detalj"] += weights.aspect*0.5; signals.push("aspekt:kvadratisk"); }
+    // 4. Bläckdensitet
+    if (f.ink > 0.22) { scores["Detalj"] += weights.ink; scores["Schema"] += weights.ink*0.4; signals.push("bläck:hög"); }
+    else if (f.ink < 0.06) { scores["Schema"] += weights.ink; scores["Förteckning"] += weights.ink*0.7; scores["Legend/Symboler"] += weights.ink*0.5; signals.push("bläck:låg"); }
+    else { scores["Plan"] += weights.ink*0.5; scores["Sektion"] += weights.ink*0.4; signals.push("bläck:medel"); }
+    // 5. Kantorientering
+    if (f.diag > f.horizVert * 1.3) { scores["Perspektiv/3D"] += weights.edges; signals.push("kanter:diagonala"); }
+    else if (f.horizVert > 0.55) { scores["Plan"] += weights.edges*0.6; scores["Fasad"] += weights.edges*0.5; signals.push("kanter:ortogonala"); }
+    // 6. Ram/titelblock (äldre blad)
+    if (f.frameScore > 0.25) { scores["Plan"] += weights.frame*0.4; scores["Fasad"] += weights.frame*0.3; scores["Sektion"] += weights.frame*0.3; signals.push("ram:titelblock"); }
+    // 7. Färg
+    if (f.colorRatio > 0.05) { scores["Perspektiv/3D"] += weights.color; signals.push("färg:ja"); }
+    else { scores["Schema"] += weights.color*0.3; signals.push("färg:nej"); }
+  }
+  return { scores, signals };
+}
+
+/* ---------- Ensemble ---------- */
+function classify(item) {
+  const { scores, signals } = scoreAll(item.name, item.features);
+  let best = "Övrigt", bestScore = -1, total = 0;
+  for (const t of TYPES) { total += Math.max(0, scores[t]); if (scores[t] > bestScore) { bestScore = scores[t]; best = t; } }
+  const conf = total > 0 ? bestScore / total : 0;
+  item.scores = scores; item.signals = signals; item.type = best; item.conf = conf;
+}
+
+function findDuplicates() {
+  for (let i = 0; i < items.length; i++) {
+    items[i].dupOf = null;
+    if (!items[i].features) continue;
+    for (let j = 0; j < i; j++) {
+      if (!items[j].features) continue;
+      if (hamming(items[i].features.hash, items[j].features.hash) <= 6) { items[i].dupOf = items[j].name; break; }
+    }
+  }
+}
+
+/* ---------- Inlärning från korrigering ---------- */
+function learn(item, newType) {
+  if (newType === item.type) return;
+  // Öka vikterna för algoritmer vars signaler stämde överens med rätt typ
+  const good = (item.signals || []).filter(s => s.endsWith(newType));
+  const algoHit = { regex: good.some(s => s.startsWith("regex")), ngram: good.some(s => s.startsWith("ngram")) };
+  if (algoHit.regex) weights.regex = Math.min(8, weights.regex + 0.4);
+  if (algoHit.ngram) weights.ngram = Math.min(8, weights.ngram + 0.2);
+  if (item.features) {
+    if (newType === "Plan" || newType === "Fasad" || newType === "Sektion") weights.aspect = Math.min(8, weights.aspect + 0.2);
+    if (newType === "Detalj" || newType === "Schema") weights.ink = Math.min(8, weights.ink + 0.2);
+    if (newType === "Perspektiv/3D") { weights.edges = Math.min(8, weights.edges + 0.2); weights.color = Math.min(8, weights.color + 0.3); }
+  }
+  item.manual = newType; item.type = newType; item.conf = 1;
+  saveWeights();
+  render();
+}
+
+/* ---------- UI ---------- */
+const dropzone = document.getElementById("dropzone");
+const fileinput = document.getElementById("fileinput");
+dropzone.addEventListener("click", () => fileinput.click());
+dropzone.addEventListener("dragover", e => { e.preventDefault(); dropzone.classList.add("over"); });
+dropzone.addEventListener("dragleave", () => dropzone.classList.remove("over"));
+dropzone.addEventListener("drop", e => { e.preventDefault(); dropzone.classList.remove("over"); addFiles(e.dataTransfer.files); });
+fileinput.addEventListener("change", () => addFiles(fileinput.files));
+
+function addFiles(fileList) {
+  const files = Array.from(fileList).filter(f => /^image\//.test(f.type) || /\.(tif|tiff)$/i.test(f.name));
+  if (!files.length) return;
+  let pending = files.length;
+  files.forEach(file => {
+    const item = { id: "id" + Math.random().toString(36).slice(2), file, name: file.name, size: file.size, thumb: null, features: null, manual: null };
+    items.push(item);
+    if (/^image\//.test(file.type) && !/tiff/i.test(file.type)) {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        item.thumb = url;
+        try { item.features = analyzeImage(img); } catch (e) { item.features = null; }
+        if (--pending === 0) finalize();
+      };
+      img.onerror = () => { if (--pending === 0) finalize(); };
+      img.src = url;
+    } else {
+      if (--pending === 0) finalize();
+    }
+  });
+}
+
+function finalize() {
+  items.forEach(classify);
+  findDuplicates();
+  render();
+}
+
+function fmtSize(b) { return b > 1e6 ? (b/1e6).toFixed(1) + " MB" : Math.max(1, Math.round(b/1024)) + " KB"; }
+
+function render() {
+  const has = items.length > 0;
+  document.getElementById("statsPanel").hidden = !has;
+  document.getElementById("tablePanel").hidden = !has;
+  if (!has) return;
+
+  // Statistik
+  const counts = {}; TYPES.forEach(t => counts[t] = 0);
+  items.forEach(i => counts[i.type]++);
+  document.getElementById("stats").innerHTML = Object.entries(counts)
+    .filter(([,n]) => n > 0).map(([t,n]) => `<div class="stat"><b>${n}</b>${t}</div>`).join("");
+
+  const dups = items.filter(i => i.dupOf).length;
+  document.getElementById("dupInfo").textContent = dups ? `⚠ ${dups} möjliga dubbletter hittades` : "";
+
+  // Sortering
+  const sortby = document.getElementById("sortby").value;
+  const sorted = items.slice().sort((a, b) => {
+    if (sortby === "type") return a.type.localeCompare(b.type, "sv") || a.name.localeCompare(b.name, "sv");
+    if (sortby === "conf") return b.conf - a.conf;
+    if (sortby === "size") return b.size - a.size;
+    return a.name.localeCompare(b.name, "sv");
+  });
+
+  const tbody = document.querySelector("#resultTable tbody");
+  tbody.innerHTML = "";
+  for (const it of sorted) {
+    const tr = document.createElement("tr");
+    const confPct = Math.round(it.conf * 100);
+    tr.innerHTML = `
+      <td>${it.thumb ? `<img class="thumb" src="${it.thumb}">` : "—"}</td>
+      <td>${it.name}${it.dupOf ? `<br><span class="dup">dubblett av: ${it.dupOf}</span>` : ""}</td>
+      <td><span class="badge">${it.type}</span><br><span class="conf">${confPct} % säkerhet</span></td>
+      <td><div class="bar"><div style="width:${confPct}%"></div></div></td>
+      <td><select data-id="${it.id}"><option value="">— ändra —</option>${TYPES.map(t => `<option ${t === it.manual ? "selected" : ""}>${t}</option>`).join("")}</select></td>
+      <td class="conf">${(it.signals || []).slice(0, 4).join(", ") || "filnamn saknar signaler"}</td>
+      <td>${fmtSize(it.size)}</td>`;
+    tbody.appendChild(tr);
+  }
+  tbody.querySelectorAll("select").forEach(sel => {
+    sel.addEventListener("change", () => {
+      const item = items.find(i => i.id === sel.dataset.id);
+      if (item && sel.value) learn(item, sel.value);
+    });
+  });
+}
+
+document.getElementById("sortby").addEventListener("change", render);
+document.getElementById("groupby").addEventListener("change", render);
+document.getElementById("clearAll").addEventListener("click", () => { items = []; fileinput.value = ""; render(); });
+
+document.getElementById("exportCsv").addEventListener("click", () => {
+  const rows = [["Filnamn", "Ritningstyp", "Säkerhet", "Dubblett av", "Filstorlek (byte)"]];
+  items.forEach(i => rows.push([i.name, i.type, (i.conf*100).toFixed(0) + "%", i.dupOf || "", i.size]));
+  download(rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\n"), "ritningar.csv", "text/csv");
+});
+document.getElementById("exportJson").addEventListener("click", () => {
+  download(JSON.stringify(items.map(i => ({ name: i.name, type: i.type, confidence: +i.conf.toFixed(3), duplicateOf: i.dupOf, size: i.size, signals: i.signals })), null, 2), "ritningar.json", "application/json");
+});
+function download(text, filename, mime) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: mime }));
+  a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+</script>
+</body>
+</html>
